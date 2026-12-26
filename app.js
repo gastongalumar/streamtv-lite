@@ -3,47 +3,45 @@
 
   var TOKEN_KEY = 'stv_lite_token';
   var USER_KEY = 'stv_lite_user';
+  var PAGE_SIZE = 30;
 
   var state = {
     token: localStorage.getItem(TOKEN_KEY) || '',
     user: localStorage.getItem(USER_KEY) || '',
-    tab: 'fav',
     query: '',
     page: 0,
     last: true,
     loading: false,
-    hls: null,
-    currentChannel: null,
-    retries: 0,
-    searchTimer: null
+    current: null,
+    retryTimer: null,
+    searchTimer: null,
+    autoRetried: false,
+    playerOpen: false,
+    closingByBack: false
   };
 
   function $(id) { return document.getElementById(id); }
 
-  function show(el) { el.className = el.className.replace(/\bhidden\b/g, '').replace(/^\s+|\s+$/g, ''); }
-  function hide(el) {
+  function show(id) {
+    var el = $(id);
+    el.className = el.className.replace(/\bhidden\b/g, '').replace(/^\s+|\s+$/g, '');
+  }
+
+  function hide(id) {
+    var el = $(id);
     if (el.className.indexOf('hidden') === -1) {
-      el.className = el.className + ' hidden';
+      el.className = (el.className + ' hidden').replace(/^\s+|\s+$/g, '');
     }
   }
 
-  function setText(el, text) { el.textContent = text; }
-
-  function b64url(value) {
-    var bytes = unescape(encodeURIComponent(value));
-    var b64 = btoa(bytes);
-    return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
+  function setText(id, text) { $(id).textContent = text; }
 
   function api(method, path, body, cb) {
     var xhr = new XMLHttpRequest();
     xhr.open(method, path, true);
-    if (state.token) {
-      xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-    }
-    if (body) {
-      xhr.setRequestHeader('Content-Type', 'application/json');
-    }
+    xhr.timeout = 20000;
+    if (state.token) { xhr.setRequestHeader('Authorization', 'Bearer ' + state.token); }
+    if (body) { xhr.setRequestHeader('Content-Type', 'application/json'); }
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4) { return; }
       var data = null;
@@ -57,34 +55,26 @@
         cb((data && data.error) ? data.error : ('Error ' + xhr.status));
       }
     };
-    try {
-      xhr.send(body ? JSON.stringify(body) : null);
-    } catch (e) {
-      cb('Error de red');
-    }
+    xhr.onerror = function () { cb('Error de red'); };
+    xhr.ontimeout = function () { cb('Tiempo agotado'); };
+    try { xhr.send(body ? JSON.stringify(body) : null); } catch (e) { cb('Error de red'); }
   }
 
   // ---------------- Vistas ----------------
   function showLogin() {
-    hide($('homeView'));
-    hide($('playerView'));
-    show($('loginView'));
-    $('loginError').textContent = '';
+    hide('homeView');
+    hide('playerView');
+    show('loginView');
+    setText('loginError', '');
     try { $('username').focus(); } catch (e) {}
   }
 
   function showHome() {
-    hide($('loginView'));
-    hide($('playerView'));
-    show($('homeView'));
-    setText($('userLabel'), state.user);
+    hide('loginView');
+    hide('playerView');
+    show('homeView');
+    setText('userLabel', state.user);
     loadChannels(true);
-  }
-
-  function showPlayerView() {
-    hide($('loginView'));
-    hide($('homeView'));
-    show($('playerView'));
   }
 
   // ---------------- Login ----------------
@@ -92,16 +82,13 @@
     if (e && e.preventDefault) { e.preventDefault(); }
     var username = $('username').value.replace(/^\s+|\s+$/g, '');
     var password = $('password').value;
-    if (!username || !password) {
-      setText($('loginError'), 'Ingresá usuario y contraseña.');
-      return;
-    }
-    setText($('loginError'), 'Ingresando...');
+    if (!username || !password) { setText('loginError', 'Ingresa usuario y contrasena.'); return; }
+    setText('loginError', 'Ingresando...');
     $('loginBtn').disabled = true;
     api('POST', '/api/auth/login', { username: username, password: password }, function (err, data) {
       $('loginBtn').disabled = false;
       if (err) {
-        setText($('loginError'), err === 'sesion' ? 'Usuario o contraseña incorrectos.' : err);
+        setText('loginError', err === 'sesion' ? 'Usuario o contrasena incorrectos.' : err);
         return;
       }
       state.token = data.token;
@@ -109,13 +96,13 @@
       localStorage.setItem(TOKEN_KEY, state.token);
       localStorage.setItem(USER_KEY, state.user);
       $('password').value = '';
-      setText($('loginError'), '');
+      setText('loginError', '');
       showHome();
     });
   }
 
   function logout() {
-    stopPlayback();
+    closePlayer(true);
     state.token = '';
     state.user = '';
     localStorage.removeItem(TOKEN_KEY);
@@ -123,126 +110,73 @@
     showLogin();
   }
 
-  // ---------------- Lista de canales ----------------
-  function setTab(tab) {
-    state.tab = tab;
-    if (tab === 'fav') {
-      $('favTab').className = 'tab active';
-      $('allTab').className = 'tab';
-    } else {
-      $('favTab').className = 'tab';
-      $('allTab').className = 'tab active';
-    }
-    state.query = '';
-    $('searchInput').value = '';
-    loadChannels(true);
-  }
-
+  // ---------------- Lista ----------------
   function loadChannels(reset) {
     if (state.loading) { return; }
-    state.loading = true;
     if (reset) {
       state.page = 0;
       state.last = true;
-      $('channelGrid').innerHTML = '';
-      hide($('moreBtn'));
+      $('grid').innerHTML = '';
+      hide('moreBtn');
     }
-    setText($('listStatus'), 'Cargando...');
-    $('refreshBtn').disabled = true;
+    state.loading = true;
+    setText('status', 'Cargando...');
+    $('favBtn').disabled = true;
 
-    var done = function (err, result) {
+    var finish = function (err, list, total, last) {
       state.loading = false;
-      $('refreshBtn').disabled = false;
+      $('favBtn').disabled = false;
       if (err) {
-        setText($('listStatus'), err === 'sesion' ? 'Sesión vencida. Volvé a ingresar.' : ('No se pudo cargar: ' + err));
+        setText('status', err === 'sesion' ? 'Sesion vencida. Volve a ingresar.' : ('No se pudo cargar: ' + err));
         return;
       }
-      renderChannels(result);
+      state.last = last;
+      render(list, total);
     };
 
-    var q = state.query;
-    if (q) {
-      api('GET', '/api/channels?search=' + encodeURIComponent(q) + '&page=' + state.page + '&size=48&sort=name', null, function (err, data) {
-        if (err) { done(err); return; }
-        state.last = !!data.last;
-        done(null, { content: data.content || [], total: data.totalElements });
+    if (state.query) {
+      api('GET', '/api/channels?search=' + encodeURIComponent(state.query) + '&page=' + state.page + '&size=' + PAGE_SIZE + '&sort=name', null, function (err, data) {
+        if (err) { finish(err); return; }
+        finish(null, data.content || [], data.totalElements || 0, !!data.last);
       });
       return;
     }
 
-    if (state.tab === 'fav') {
-      api('GET', '/api/favorites', null, function (err, data) {
-        if (err) { done(err); return; }
-        done(null, { content: data || [], total: (data || []).length });
-      });
-      return;
-    }
-
-    api('GET', '/api/channels?page=' + state.page + '&size=48&sort=name', null, function (err, data) {
-      if (err) { done(err); return; }
-      state.last = !!data.last;
-      done(null, { content: data.content || [], total: data.totalElements });
+    api('GET', '/api/favorites', null, function (err, data) {
+      if (err) { finish(err); return; }
+      finish(null, data || [], (data || []).length, true);
     });
   }
 
-  function renderChannels(result) {
-    var list = result.content || [];
-    var grid = $('channelGrid');
-    var i;
-    for (i = 0; i < list.length; i++) {
+  function render(list, total) {
+    var grid = $('grid');
+    for (var i = 0; i < list.length; i++) {
       grid.appendChild(makeCard(list[i]));
     }
     if (state.page === 0) {
       if (list.length === 0) {
-        setText($('listStatus'), state.tab === 'fav' && !state.query ? 'No tenés favoritos todavía. Probá en "Todos".' : 'No se encontraron canales.');
+        setText('status', state.query ? 'No se encontraron canales.' : 'No tenes favoritos todavia. Usa el buscador.');
       } else {
-        var label = state.tab === 'fav' && !state.query ? 'favoritos' : 'canales';
-        setText($('listStatus'), list.length + ' ' + label + (result.total ? ' de ' + result.total : ''));
+        setText('status', state.query ? (list.length + ' de ' + total + ' canales') : (list.length + ' favoritos'));
       }
-    } else {
-      setText($('listStatus'), 'Mostrando ' + grid.childNodes.length + (result.total ? ' de ' + result.total : '') + ' canales');
+    } else if (list.length > 0) {
+      setText('status', grid.childNodes.length + ' de ' + total + ' canales');
     }
-    if (!state.last && list.length > 0) {
-      show($('moreBtn'));
-    } else {
-      hide($('moreBtn'));
-    }
+    if (!state.last && list.length > 0) { show('moreBtn'); } else { hide('moreBtn'); }
   }
 
   function makeCard(ch) {
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'card';
-
-    var logo = document.createElement('span');
-    logo.className = 'logo';
-
-    var letter = document.createElement('span');
-    letter.className = 'letter';
-    letter.textContent = (ch.name || '?').charAt(0).toUpperCase();
-    logo.appendChild(letter);
-
-    if (ch.logoUrl) {
-      var img = document.createElement('img');
-      img.alt = '';
-      img.onerror = function () { this.style.display = 'none'; };
-      img.src = '/api/stream/logo?u=' + encodeURIComponent(b64url(ch.logoUrl)) + '&access_token=' + encodeURIComponent(state.token);
-      logo.appendChild(img);
-    }
-
-    var text = document.createElement('span');
-    text.className = 'card-text';
     var name = document.createElement('span');
-    name.className = 'card-name';
+    name.className = 'cname';
     name.textContent = ch.name || 'Sin nombre';
     var meta = document.createElement('span');
-    meta.className = 'card-meta';
+    meta.className = 'cmeta';
     meta.textContent = (ch.categoryName || 'En vivo') + (ch.qualityHint ? ' · ' + ch.qualityHint : '');
-    text.appendChild(name);
-    text.appendChild(meta);
-
-    btn.appendChild(logo);
-    btn.appendChild(text);
+    btn.appendChild(name);
+    btn.appendChild(meta);
     btn.onclick = function () { openPlayer(ch); };
     return btn;
   }
@@ -253,169 +187,142 @@
     state.searchTimer = setTimeout(function () {
       state.query = value.replace(/^\s+|\s+$/g, '');
       loadChannels(true);
-    }, 450);
+    }, 500);
   }
 
-  // ---------------- Reproductor ----------------
-  function stopPlayback() {
-    if (state.hls) {
-      try { state.hls.destroy(); } catch (e) {}
-      state.hls = null;
-    }
-    var video = $('video');
-    if (video) {
-      try { video.pause(); } catch (e) {}
-      video.removeAttribute('src');
-      try { video.load(); } catch (e) {}
-    }
-  }
-
+  // ---------------- Reproductor nativo (pantalla completa) ----------------
   function openPlayer(ch) {
-    state.currentChannel = ch;
-    state.retries = 0;
-    showPlayerView();
-    setText($('playerTitle'), ch.name || '');
-    setText($('playerError'), '');
-    setText($('playerStatus'), 'Conectando con la señal...');
-    hide($('retryBtn'));
-    hide($('bigPlay'));
-    startPlayback(ch);
-  }
-
-  function startPlayback(ch) {
-    stopPlayback();
+    state.current = ch;
+    state.autoRetried = false;
+    state.playerOpen = true;
+    hide('homeView');
+    hide('loginView');
+    show('playerView');
+    setText('ptitle', ch.name || '');
+    setText('pmsg', 'Cargando...');
+    hide('retryBtn');
     var video = $('video');
-    var src = '/api/stream/' + ch.id + '?access_token=' + encodeURIComponent(state.token);
-    var hint = (ch.playbackHint || '').toUpperCase();
-    var url = (ch.streamUrl || '').toLowerCase();
-    var isFile = hint === 'FILE' || /\.(mp4|webm|ogg|mp3|aac)(\?|$)/.test(url);
-    setText($('playerError'), '');
-    hide($('retryBtn'));
-    hide($('bigPlay'));
-    setText($('playerStatus'), 'Conectando con la señal...');
-
-    if (isFile || !window.Hls || !Hls.isSupported()) {
-      setText($('playerStatus'), 'Cargando video...');
-      video.src = src;
-      try { video.play(); } catch (e) {}
-      scheduleBigPlay();
+    var raw = (ch.streamUrl || '').toLowerCase();
+    if (raw.indexOf('youtube.com') !== -1 || raw.indexOf('youtu.be') !== -1) {
+      video.removeAttribute('src');
+      setText('pmsg', 'Este canal es de YouTube y no se puede ver en este televisor.');
       return;
     }
-
-    var hls = new Hls({
-      enableWorker: false,
-      maxBufferLength: 30,
-      backBufferLength: 30,
-      manifestLoadingTimeOut: 25000,
-      levelLoadingTimeOut: 25000,
-      fragLoadingTimeOut: 30000,
-      manifestLoadingMaxRetry: 1,
-      levelLoadingMaxRetry: 1,
-      fragLoadingMaxRetry: 2
-    });
-    state.hls = hls;
-
-    hls.on(Hls.Events.MANIFEST_PARSED, function () {
-      if (state.hls !== hls) { return; }
-      setText($('playerStatus'), '');
-      try { video.play(); } catch (e) {}
-      scheduleBigPlay();
-    });
-
-    hls.on(Hls.Events.ERROR, function (evt, data) {
-      if (state.hls !== hls) { return; }
-      if (!data || !data.fatal) { return; }
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && state.retries < 2) {
-        state.retries++;
-        setText($('playerStatus'), 'Se cortó la señal. Reintentando (' + state.retries + '/2)...');
-        setTimeout(function () {
-          if (state.hls === hls) { hls.startLoad(); }
-        }, 1500);
-        return;
+    playCurrent();
+    try {
+      if (document.documentElement.webkitRequestFullscreen) {
+        document.documentElement.webkitRequestFullscreen();
+      } else if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen();
       }
-      if (data.type === Hls.ErrorTypes.MEDIA_ERROR && state.retries < 2) {
-        state.retries++;
-        setText($('playerStatus'), 'Recuperando video...');
-        try { hls.recoverMediaError(); } catch (e) {}
-        return;
-      }
-      failPlayback('No se pudo reproducir la señal. Puede estar caída o no ser compatible con este televisor.');
-    });
-
-    hls.loadSource(src);
-    hls.attachMedia(video);
+    } catch (e) {}
+    try { history.pushState({ stvPlayer: true }, ''); } catch (e) {}
   }
 
-  function scheduleBigPlay() {
-    setTimeout(function () {
-      var video = $('video');
-      if (video && video.paused && !$('playerError').textContent) {
-        show($('bigPlay'));
+  function playCurrent() {
+    var ch = state.current;
+    if (!ch) { return; }
+    var video = $('video');
+    setText('pmsg', 'Cargando...');
+    hide('retryBtn');
+    // keep=2: el proxy deja solo los ultimos 2 segmentos del vivo para que el reproductor
+    // nativo del TV arranque desde el borde en vivo y no pida segmentos ya expirados.
+    var src = '/api/stream/' + ch.id + '?access_token=' + encodeURIComponent(state.token) + '&keep=2&_=' + (new Date().getTime());
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch (e) {}
+    video.src = src;
+    try { video.play(); } catch (e) {}
+  }
+
+  function closePlayer(silent) {
+    if (!state.playerOpen) { return; }
+    state.playerOpen = false;
+    var video = $('video');
+    try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
+    hide('playerView');
+    setText('pmsg', '');
+    if (!silent) {
+      show('homeView');
+      if (history.state && history.state.stvPlayer) {
+        state.closingByBack = true;
+        try { history.back(); } catch (e) { state.closingByBack = false; }
       }
-    }, 2000);
-  }
-
-  function failPlayback(message) {
-    setText($('playerStatus'), '');
-    setText($('playerError'), message);
-    show($('retryBtn'));
-    hide($('bigPlay'));
-    stopPlayback();
-  }
-
-  function retryPlayback() {
-    if (state.currentChannel) {
-      state.retries = 0;
-      startPlayback(state.currentChannel);
     }
+  }
+
+  function videoErrorText() {
+    var v = $('video');
+    var e = v.error;
+    if (!e) { return 'No se pudo reproducir el canal.'; }
+    if (e.code === 1) { return 'Reproduccion cancelada.'; }
+    if (e.code === 2) { return 'Error de red al cargar el video.'; }
+    if (e.code === 3) { return 'Error al decodificar el video.'; }
+    if (e.code === 4) { return 'Formato no soportado por este televisor.'; }
+    return 'No se pudo reproducir el canal (error ' + e.code + ').';
+  }
+
+  function onVideoError() {
+    if (!state.current || !state.playerOpen) { return; }
+    if (!state.autoRetried) {
+      state.autoRetried = true;
+      setText('pmsg', 'Reintentando...');
+      state.retryTimer = setTimeout(function () { playCurrent(); }, 1500);
+      return;
+    }
+    setText('pmsg', videoErrorText());
+    show('retryBtn');
   }
 
   function toggleFullscreen() {
     var doc = document;
     var el = doc.documentElement;
-    if (doc.fullscreenElement || doc.webkitFullscreenElement) {
-      if (doc.exitFullscreen) { doc.exitFullscreen(); } else if (doc.webkitExitFullscreen) { doc.webkitExitFullscreen(); }
-      return;
-    }
-    if (el.requestFullscreen) {
-      el.requestFullscreen();
-    } else if (el.webkitRequestFullscreen) {
-      el.webkitRequestFullscreen();
-    }
+    var v = $('video');
+    try {
+      if (doc.webkitFullscreenElement || doc.fullscreenElement) {
+        if (doc.webkitExitFullscreen) { doc.webkitExitFullscreen(); } else if (doc.exitFullscreen) { doc.exitFullscreen(); }
+        return;
+      }
+      if (el.webkitRequestFullscreen) { el.webkitRequestFullscreen(); }
+      else if (el.requestFullscreen) { el.requestFullscreen(); }
+      else if (v.webkitEnterFullscreen) { v.webkitEnterFullscreen(); }
+    } catch (e) {}
   }
 
   // ---------------- Eventos ----------------
   function init() {
     $('loginForm').onsubmit = doLogin;
     $('logoutBtn').onclick = logout;
-    $('refreshBtn').onclick = function () { if (state.tab === 'fav' && !state.query) { state.tab = 'fav'; } loadChannels(true); };
-    $('favTab').onclick = function () { setTab('fav'); };
-    $('allTab').onclick = function () { setTab('all'); };
+    $('favBtn').onclick = function () {
+      $('searchInput').value = '';
+      state.query = '';
+      loadChannels(true);
+    };
+    $('refreshBtn').onclick = function () { loadChannels(true); };
     $('searchInput').oninput = onSearchInput;
     $('moreBtn').onclick = function () { state.page++; loadChannels(false); };
-    $('backBtn').onclick = function () { stopPlayback(); showHome(); };
-    $('retryBtn').onclick = retryPlayback;
+    $('backBtn').onclick = function () { closePlayer(false); };
     $('fsBtn').onclick = toggleFullscreen;
-    $('bigPlayBtn').onclick = function () {
-      hide($('bigPlay'));
-      try { $('video').play(); } catch (e) {}
-    };
+    $('retryBtn').onclick = function () { state.autoRetried = false; playCurrent(); };
 
     var video = $('video');
-    video.addEventListener('playing', function () { hide($('bigPlay')); setText($('playerStatus'), ''); });
-    video.addEventListener('error', function () {
-      if (!state.currentChannel) { return; }
-      if (state.hls) {
-        return; // hls.js maneja sus propios errores
-      }
-      failPlayback('No se pudo reproducir este canal en el televisor.');
-    });
+    video.addEventListener('playing', function () { setText('pmsg', ''); hide('retryBtn'); });
+    video.addEventListener('canplay', function () { setText('pmsg', ''); });
+    video.addEventListener('waiting', function () { if (state.playerOpen) { setText('pmsg', 'Cargando...'); } });
+    video.addEventListener('error', onVideoError);
 
-    if (state.token) {
-      showHome();
-    } else {
-      showLogin();
-    }
+    window.onpopstate = function () {
+      if (state.playerOpen) {
+        state.closingByBack = true;
+        closePlayer(true);
+        show('homeView');
+        state.closingByBack = false;
+      }
+    };
+
+    if (state.token) { showHome(); } else { showLogin(); }
   }
 
   if (document.readyState === 'loading') {

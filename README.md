@@ -1,38 +1,26 @@
 ﻿# StreamTV Lite
 
-> **Build de despliegue:** `node build.js` genera `dist/index.html` con `hls.min.js` y `app.js` embebidos. Es necesario porque el navegador del Philips Saphi (Chromium/Opera 49) no carga `<script src>` externos, pero sí ejecuta scripts inline y XHR. `deploy.sh` compila y copia `dist/index.html` a StreamTV `frontend/public/tv-lite/`.
+Version minima de StreamTV para el navegador del televisor **Philips Saphi** (43PFG5813/77, Chromium/Opera 49 / HbbTV), sin Angular y sin librerias externas.
 
-Versión liviana de StreamTV pensada para el **navegador del televisor Philips Saphi** (Chromium/Opera 49, 2016), que no puede ejecutar la app Angular principal.
+## Como funciona
+- **Un solo archivo** `dist/index.html` (~15 KB) con HTML, CSS y JavaScript ES5 embebidos (Saphi no carga `<script src>` externos, pero si ejecuta scripts inline y XHR).
+- **Login** contra `POST /api/auth/login` (JWT en `localStorage`). Textos en ASCII para evitar problemas de codificacion en el navegador del TV.
+- **Favoritos** (`GET /api/favorites`) y **busqueda** en todos los canales (`GET /api/channels?search=...`).
+- **Reproductor**: usa el `<video>` nativo del televisor (el navegador Saphi soporta HLS nativo) con `/api/stream/{id}?access_token=...&keep=2`. El parametro `keep=2` hace que el proxy deje solo los ultimos 2 segmentos del vivo, para que el reproductor nativo arranque desde el borde en vivo y no pida segmentos expirados. Sin `hls.js` ni MSE: bajo consumo de CPU/RAM.
+- Pantalla completa automatica al abrir un canal (`webkitRequestFullscreen`), boton de pantalla completa, reintento automatico y mensajes de error claros.
 
-- **Sin build ni dependencias de Node**: HTML + CSS + JavaScript ES5 + `hls.js` 0.14.17 (vendorizado en `hls.min.js`).
-- **Login** con JWT (`POST /api/auth/login`), token guardado en `localStorage`.
-- **Favoritos** (`GET /api/favorites`) y **Todos** (`GET /api/channels` con búsqueda y paginación).
-- **Reproductor HLS** usando `hls.js` sobre el proxy de StreamTV (`/api/stream/{id}?access_token=...`), con reintentos, botón de play grande y pantalla completa (`webkitRequestFullscreen`).
-- Logos vía `/api/stream/logo?u=...&access_token=...`.
-
-## Uso
-
-Se sirve como archivos estáticos bajo el mismo dominio que la API, por ejemplo:
-
-- Producción: https://stream.programandos.site/tv-lite/
-
-Para desplegar en StreamTV (repo principal), copiar `index.html`, `app.js` y `hls.min.js` a `frontend/public/tv-lite/` y reconstruir el frontend:
+## Build y deploy
 
 ```bash
+node build.js
 bash deploy.sh /ruta/a/STREAM-TV/frontend/public/tv-lite
 ```
 
-En el Philips Saphi se abre con JointSpace:
+Luego reconstruir el frontend de StreamTV (`docker compose build frontend && docker compose up -d --no-deps frontend`).
 
+Abrir en el Philips Saphi:
 ```bash
 curl -s -X POST -H 'Content-Type: application/json' \
   -d '{"url":"https://stream.programandos.site/tv-lite/"}' \
   http://192.168.1.37:1925/6/activities/browser
 ```
-
-## Limitaciones
-
-- Depende del soporte MSE H.264 del televisor (Chrome 49); si el TV no puede decodificar el stream, mostrará el aviso de error.
-- Los canales deben ser HLS (los favoritos curados lo son). Para streams `FILE` (mp4) usa el `<video>` nativo.
-- Sin service worker ni instalación: Saphi no permite instalar PWAs.
-
