@@ -1,5 +1,7 @@
 ﻿# StreamTV Lite
 
+> **Build de despliegue:** `node build.js` genera `dist/index.html` con `hls.min.js` y `app.js` embebidos. Es necesario porque el navegador del Philips Saphi (Chromium/Opera 49) no carga `<script src>` externos, pero sí ejecuta scripts inline y XHR. `deploy.sh` compila y copia `dist/index.html` a StreamTV `frontend/public/tv-lite/`.
+
 Versión liviana de StreamTV pensada para el **navegador del televisor Philips Saphi** (Chromium/Opera 49, 2016), que no puede ejecutar la app Angular principal.
 
 - **Sin build ni dependencias de Node**: HTML + CSS + JavaScript ES5 + `hls.js` 0.14.17 (vendorizado en `hls.min.js`).
@@ -33,3 +35,4 @@ curl -s -X POST -H 'Content-Type: application/json' \
 - Depende del soporte MSE H.264 del televisor (Chrome 49); si el TV no puede decodificar el stream, mostrará el aviso de error.
 - Los canales deben ser HLS (los favoritos curados lo son). Para streams `FILE` (mp4) usa el `<video>` nativo.
 - Sin service worker ni instalación: Saphi no permite instalar PWAs.
+
